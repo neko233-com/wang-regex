@@ -1,41 +1,73 @@
-import "../src/lib.wang" as re;
+import "../src/RegexCodec.wang" as RegexCodec;
 
 @Version("1")
 
 @Test
 fn literals_anchors_and_quantifiers(){
-    Assert(re.IsMatch("abc", "xxabcxx"));
-    Assert(re.FullMatch("abc", "abc"));
-    Assert(!re.FullMatch("abc", "abcd"));
-    Assert(re.IsMatch("^abc$", "abc"));
-    Assert(!re.IsMatch("^abc$", "xabc"));
-    Assert(re.IsMatch("^ab+c$", "abbbc"));
-    Assert(!re.FullMatch("ab+c", "ac"));
-    Assert(re.FullMatch("ab*c", "ac"));
-    Assert(re.FullMatch("ab?c", "abc"));
-    Assert(re.FullMatch("ab?c", "ac"));
-    Assert(re.FullMatch("a.c", "aXc"));
-    Assert(!re.FullMatch("a.c", "a\nc"));
+    Assert(RegexCodec.IsMatch("abc", "xxabcxx"));
+    Assert(RegexCodec.FullMatch("abc", "abc"));
+    Assert(!RegexCodec.FullMatch("abc", "abcd"));
+    Assert(RegexCodec.IsMatch("^abc$", "abc"));
+    Assert(!RegexCodec.IsMatch("^abc$", "xabc"));
+    Assert(RegexCodec.IsMatch("^ab+c$", "abbbc"));
+    Assert(!RegexCodec.FullMatch("ab+c", "ac"));
+    Assert(RegexCodec.FullMatch("ab*c", "ac"));
+    Assert(RegexCodec.FullMatch("ab?c", "abc"));
+    Assert(RegexCodec.FullMatch("ab?c", "ac"));
+    Assert(RegexCodec.FullMatch("a.c", "aXc"));
+    Assert(!RegexCodec.FullMatch("a.c", "a\nc"));
 }
 
 @Test
 fn classes_escapes_and_search_positions(){
-    Assert(re.FullMatch("[a-z]+[0-9]?$", "abc9"));
-    Assert(re.FullMatch("[^0-9]+", "abc"));
-    Assert(!re.IsMatch("^[^0-9]+$", "ab1"));
-    Assert(re.FullMatch("\\d+\\.\\d+", "3.14"));
-    Assert(re.FullMatch("\\w+", "hello_2"));
-    Assert(re.FullMatch("\\s+", " \t"));
-    const r = re.Find("[0-9]+", "ab123cd");
+    Assert(RegexCodec.FullMatch("[a-z]+[0-9]?$", "abc9"));
+    Assert(RegexCodec.FullMatch("[^0-9]+", "abc"));
+    Assert(!RegexCodec.IsMatch("^[^0-9]+$", "ab1"));
+    Assert(RegexCodec.FullMatch("\\d+\\.\\d+", "3.14"));
+    Assert(RegexCodec.FullMatch("\\w+", "hello_2"));
+    Assert(RegexCodec.FullMatch("\\s+", " \t"));
+    const r = RegexCodec.Find("[0-9]+", "ab123cd");
     Assert(r.Matched); AssertEq(r.Start, 2); AssertEq(r.End, 5);
-    Assert(!re.Find("^x", "ax").Matched);
-    AssertEq(re.Validate("[abc"), "unclosed_class");
-    const bad = re.Find("abc\\", "abc");
+    Assert(!RegexCodec.Find("^x", "ax").Matched);
+    AssertEq(RegexCodec.Validate("[abc"), "unclosed_class");
+    const bad = RegexCodec.Find("abc\\", "abc");
     Assert(!bad.Ok);
 }
 
 @Test
 fn replace_all_uses_matches(){
-    AssertEq(re.ReplaceAll("[0-9]+", "a1b22c", "#"), "a#b#c");
-    AssertEq(re.ReplaceAll("ab", "ababx", "-"), "--x");
+    AssertEq(RegexCodec.ReplaceAll("[0-9]+", "a1b22c", "#"), "a#b#c");
+    AssertEq(RegexCodec.ReplaceAll("ab", "ababx", "-"), "--x");
+}
+
+@Test
+fn optional_does_not_consume_nonmatching_scalar() {
+    Assert(!RegexCodec.FullMatch("a?","b"));
+    Assert(!RegexCodec.FullMatch("ab?c","axc"));
+    Assert(RegexCodec.FullMatch("a?b","b"));
+    AssertEq(RegexCodec.Find("a*a","aaaa").End,4);
+    AssertEq(RegexCodec.Find("a+a","baaaa").Start,1);
+    AssertEq(RegexCodec.Find("a+a","baaaa").End,5);
+    Assert(RegexCodec.FullMatch("..","你😀"));
+    AssertEq(RegexCodec.Find("😀","a你😀z").Start,2);
+}
+
+@Test
+fn validates_unsupported_patterns_and_zero_width() {
+    Assert(!RegexCodec.Find("a**","aaa").Ok);
+    Assert(!RegexCodec.Find("(a|b)","a").Ok);
+    Assert(!RegexCodec.Find("a^b","a^b").Ok);
+    Assert(!RegexCodec.Find("[]","x").Ok);
+    Assert(!RegexCodec.Find("[z-a]","x").Ok);
+    Assert(RegexCodec.FullMatch("[\\]]","]"));
+    Assert(RegexCodec.FullMatch("\\$","$"));
+    AssertEq(RegexCodec.ReplaceAll("^","abc","!"),"!abc");
+    AssertEq(RegexCodec.ReplaceAll("$","abc","!"),"abc!");
+    AssertEq(RegexCodec.ReplaceAll("x*","ab","-"),"-a-b-");
+    AssertEq(RegexCodec.ReplaceAll("a*","baac","-"),"-b--c-");
+    const bad=RegexCodec.ReplaceAllChecked("a**","aaa","x");
+    Assert(!bad.Ok);AssertEq(bad.Text,"");
+    var pattern:string="";
+    var i:int32=0;while(i<257){pattern+="a";i+=1;}
+    AssertEq(RegexCodec.Validate(pattern),"pattern_limit");
 }

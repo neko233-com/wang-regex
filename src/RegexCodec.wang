@@ -1,0 +1,276 @@
+import Utf8;
+
+// wang-regex — pure Wang regex subset: literals, ., ^, $, *, +, ?, [], [^], ranges, \d \w \s.
+
+pub class RegexMatch {
+    Ok: bool;
+    Error: string;
+    Matched: bool;
+    Start: int64;
+    End: int64;
+}
+
+fn IsDigit(c: string) -> bool { return c >= "0" && c <= "9"; }
+fn IsWord(c: string) -> bool {
+    return (c >= "0" && c <= "9") || (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c == "_";
+}
+fn IsSpace(c: string) -> bool { return c == " " || c == "\t" || c == "\n" || c == "\r"; }
+fn InSet(set: string, ch: string) -> bool {
+    var i: int32 = 0;
+    while (i < set.Len()) { if (set.Substr(i, 1) == ch) { return true; } i += 1; }
+    return false;
+}
+
+fn EscapeMatch(code: string, ch: string) -> bool {
+    if (code == "d") { return IsDigit(ch); }
+    if (code == "D") { return !IsDigit(ch); }
+    if (code == "w") { return IsWord(ch); }
+    if (code == "W") { return !IsWord(ch); }
+    if (code == "s") { return IsSpace(ch); }
+    if (code == "S") { return !IsSpace(ch); }
+    return code == ch;
+}
+
+fn ClassMatch(inner: string, ch: string) -> bool {
+    var i: int32 = 0;
+    var neg: bool = false;
+    if (inner.StartsWith("^")) { neg = true; i = 1; }
+    var hit: bool = false;
+    while (i < inner.Len()) {
+        const c: string = inner.Substr(i, 1);
+        if (c == "\\" && i + 1 < inner.Len()) {
+            if (EscapeMatch(inner.Substr(i + 1, 1), ch)) { hit = true; }
+            i += 2; continue;
+        }
+        if (i + 2 < inner.Len() && inner.Substr(i + 1, 1) == "-") {
+            const lo: string = inner.Substr(i, 1);
+            const hi: string = inner.Substr(i + 2, 1);
+            if (ch >= lo && ch <= hi) { hit = true; }
+            i += 3; continue;
+        }
+        if (c == ch) { hit = true; }
+        i += 1;
+    }
+    if (neg) { return !hit; }
+    return hit;
+}
+
+fn AtomMatch(atom: string, ch: string) -> bool {
+    if (atom == ".") { return ch != "\n" && ch != "\r"; }
+    if (atom.StartsWith("[")) { return ClassMatch(atom.Substr(1, atom.Len() - 2), ch); }
+    if (atom.StartsWith("\\") && atom.Len() == 2) { return EscapeMatch(atom.Substr(1, 1), ch); }
+    return atom == ch;
+}
+
+class PatternPlan {
+    Error: string;
+    StartAnchor: bool;
+    EndAnchor: bool;
+    Atoms: List<string>;
+    Quantifiers: List<string>;
+}
+
+fn Quantifier(c: string) -> bool { return c == "*" || c == "+" || c == "?"; }
+fn EscapeAllowed(c: string) -> bool {
+    return r#"dDwWsS.^$*+?[]\(){}|-"#.IndexOf(c) >= 0;
+}
+
+fn ClassError(inner: string) -> string {
+    var i: int32 = 0;
+    if (inner.StartsWith("^")) { i = 1; }
+    if (i >= inner.Len()) { return "empty_class"; }
+    while (i < inner.Len()) {
+        const c = inner.Substr(i,1);
+        if (c == "\\") {
+            if (i + 1 >= inner.Len() || !EscapeAllowed(inner.Substr(i+1,1))) { return "unsupported_escape"; }
+            i += 2; continue;
+        }
+        if (c == "[") { return "nested_class"; }
+        if (i+2 < inner.Len() && inner.Substr(i+1,1) == "-") {
+            const hi = inner.Substr(i+2,1);
+            if (hi == "\\" || hi == "[" || hi == "-" || hi < c) { return "invalid_range"; }
+            i += 3; continue;
+        }
+        i += 1;
+    }
+    return "";
+}
+
+fn Compile(pattern: string) -> PatternPlan {
+    const p = new PatternPlan { Error:"", StartAnchor:false, EndAnchor:false, Atoms:List.New(), Quantifiers:List.New() };
+    if (pattern.Len() > 256) { p.Error="pattern_limit"; return p; }
+    var i: int32 = 0;
+    if (pattern.StartsWith("^")) { p.StartAnchor=true; i=1; }
+    while (i < pattern.Len()) {
+        const c = pattern.Substr(i,1);
+        if (c == "$" && i == pattern.Len()-1) { p.EndAnchor=true; i+=1; continue; }
+        if (c == "^" || c == "$" || c == "]" || Quantifier(c) || r#"(){}|"#.IndexOf(c)>=0) {
+            p.Error="unsupported_syntax"; return p;
+        }
+        var end: int32 = i+1;
+        if (c == "\\") {
+            if (end >= pattern.Len()) { p.Error="dangling_escape"; return p; }
+            if (!EscapeAllowed(pattern.Substr(end,1))) { p.Error="unsupported_escape"; return p; }
+            end+=1;
+        } else if (c == "[") {
+            while (end < pattern.Len()) {
+                const trailing = pattern.Substr(end,1);
+                if (trailing == "\\") {
+                    if (end+1 >= pattern.Len()) { p.Error="dangling_escape"; return p; }
+                    end+=2; continue;
+                }
+                if (trailing == "]") { break; }
+                end+=1;
+            }
+            if (end >= pattern.Len()) { p.Error="unclosed_class"; return p; }
+            const err=ClassError(pattern.Substr(i+1,end-i-1));
+            if (err != "") { p.Error=err; return p; }
+            end+=1;
+        }
+        const atom=pattern.Substr(i,end-i);
+        var quant:string="";
+        if (end < pattern.Len() && Quantifier(pattern.Substr(end,1))) {
+            quant=pattern.Substr(end,1); end+=1;
+        }
+        p.Atoms.Push(atom);p.Quantifiers.Push(quant);i=end;
+    }
+    return p;
+}
+
+pub fn Validate(pattern: string) -> string { return Compile(pattern).Error; }
+
+fn WorkOk(pattern: string,text: string) -> bool {
+    return text.Len() <= 16384 && (pattern.Len() as int64+1)*(text.Len() as int64+1) <= 1048576;
+}
+
+// Unicode scalar indexing, decoded once. No recursion/backtracking.
+// best[i] is the greedily preferred final end for the suffix at scalar i.
+fn BestEnds(p: PatternPlan,text: string,full: bool) -> List<int32> {
+    const chars:List<string> = List.New();
+    const data=text.AsBytes();
+    var bytePos:int32=0;
+    while (bytePos<data.Len()) {
+        const scalar=Utf8.read(data,bytePos);
+        if (scalar.size==0) { return List.New(); }
+        chars.Push(data.Slice(bytePos,bytePos+scalar.size).AsString());
+        bytePos+=scalar.size;
+    }
+    const n:int32=chars.Len();
+    const best:List<int32> = List.New();
+    const next:List<int32> = List.New();
+    var i:int32=0;
+    while (i<=n) {
+        var end:int32=i;
+        if ((full || p.EndAnchor) && i!=n) { end=-1; }
+        best.Push(end);next.Push(-1);i+=1;
+    }
+    var atomIndex:int32=p.Atoms.Len()-1;
+    while (atomIndex>=0) {
+        const atom=p.Atoms.Get(atomIndex);
+        const quant=p.Quantifiers.Get(atomIndex);
+        i=n;
+        while (i>=0) {
+            var result:int32=-1;
+            var hit:bool=false;
+            if (i<n) { hit=AtomMatch(atom,chars.Get(i)); }
+            if (quant=="*" || quant=="+") {
+                if (hit && next.Get(i+1)>=0) { result=next.Get(i+1); }
+                else { result=best.Get(i); }
+            } else if (quant=="?") {
+                if (hit && best.Get(i+1)>=0) { result=best.Get(i+1); }
+                else { result=best.Get(i); }
+            } else if (hit) { result=best.Get(i+1); }
+            next.Set(i,result);i-=1;
+        }
+        if (quant=="+") {
+            i=0;
+            while(i<n) {
+                var result:int32=-1;
+                if (AtomMatch(atom,chars.Get(i))) { result=next.Get(i+1); }
+                next.Set(i,result);i+=1;
+            }
+            next.Set(n,-1);
+        }
+        i=0;
+        while(i<=n) { best.Set(i,next.Get(i));i+=1; }
+        atomIndex-=1;
+    }
+    return best;
+}
+
+fn ErrorMatch(error:string)->RegexMatch {
+    return new RegexMatch { Ok:false, Error:error, Matched:false, Start:-1, End:-1 };
+}
+fn FindPlanned(p:PatternPlan, text:string, full:bool)->RegexMatch {
+    const ends=BestEnds(p,text,full);
+    if (ends.Len()!=text.Len()+1) { return ErrorMatch("invalid_text"); }
+    var start:int32=0;
+    while(start<ends.Len()) {
+        const end=ends.Get(start);
+        if(end>=0){return new RegexMatch {Ok:true,Error:"",Matched:true,Start:start as int64,End:end as int64};}
+        if(full || p.StartAnchor){break;}
+        start+=1;
+    }
+    return new RegexMatch {Ok:true,Error:"",Matched:false,Start:-1,End:-1};
+}
+
+pub fn Find(pattern:string,text:string)->RegexMatch {
+    const p=Compile(pattern);
+    if(p.Error!=""){return ErrorMatch(p.Error);}
+    if(!WorkOk(pattern,text)){return ErrorMatch("work_limit");}
+    return FindPlanned(p,text,false);
+}
+
+pub fn IsMatch(pattern:string,text:string)->bool {return Find(pattern,text).Matched;}
+pub fn FullMatch(pattern:string,text:string)->bool {
+    const p=Compile(pattern);
+    if(p.Error!="" || !WorkOk(pattern,text)){return false;}
+    return FindPlanned(p,text,true).Matched;
+}
+
+pub class Replacement {
+    Ok:bool;
+    Error:string;
+    Text:string;
+}
+fn Refused(error:string)->Replacement{return new Replacement {Ok:false,Error:error,Text:""};}
+pub fn ReplaceAllChecked(pattern:string,text:string,replacement:string)->Replacement {
+    const p=Compile(pattern);
+    if(p.Error!=""){return Refused(p.Error);}
+    if(!WorkOk(pattern,text) || replacement.Len()>16384){return Refused("work_limit");}
+    const ends=BestEnds(p,text,false);
+    if(ends.Len()!=text.Len()+1){return Refused("invalid_text");}
+    const pieces:List<string> = List.New();
+    const replBytes:int32=replacement.AsBytes().Len();
+    var used:int32=0;
+    var pos:int32=0;
+    var i:int32=0;
+    while(i<=text.Len()) {
+        if(p.StartAnchor && i>0){break;}
+        const end=ends.Get(i);
+        if(end<0){i+=1;continue;}
+        const prefix=text.Substr(pos,i-pos);
+        const size=prefix.AsBytes().Len();
+        if(size>1048576-used || replBytes>1048576-used-size){return Refused("output_limit");}
+        pieces.Push(prefix);pieces.Push(replacement);used+=size+replBytes;
+        pos=end;
+        if(end==i) {
+            if(i==text.Len()){break;}
+            const scalar=text.Substr(i,1);
+            const scalarBytes=scalar.AsBytes().Len();
+            if(scalarBytes>1048576-used){return Refused("output_limit");}
+            pieces.Push(scalar);used+=scalarBytes;pos=i+1;
+        }
+        i=pos;
+    }
+    const tail=text.Substr(pos,text.Len()-pos);
+    if(tail.AsBytes().Len()>1048576-used){return Refused("output_limit");}
+    pieces.Push(tail);
+    return new Replacement {Ok:true,Error:"",Text:pieces.Join("")};
+}
+
+pub fn ReplaceAll(pattern:string,text:string,replacement:string)->string {
+    const r=ReplaceAllChecked(pattern,text,replacement);
+    if(!r.Ok){return text;}
+    return r.Text;
+}
